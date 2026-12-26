@@ -9,23 +9,31 @@ import {
   isMyAgentVerified,
   fetchOpenMissions,
   fetchAssignedMissions,
-  acceptMission,
+  fetchMyBlockingMission,
 } from "../../lib/agent";
+import type { BlockingMission } from "../../lib/agent";
 import { formatPrice } from "../../lib/format";
 
+// Attend au plus 10 secondes : une requête bloquée ne fait plus tourner l'écran sans fin
+function withTimeout<T>(promise: Promise<T>, ms = 10000): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error("Le serveur met trop de temps à répondre")), ms)
+    ),
+  ]);
+}
 
 // Carte de mission : le texte ouvre le détail, les boutons sont en dessous
 function MissionCard({
   mission,
   actionLabel,
   onAction,
-  actionDisabled,
   showView = false,
 }: {
   mission: Mission;
   actionLabel?: string;
   onAction?: () => void;
-  actionDisabled?: boolean;
   showView?: boolean;
 }) {
   const open = () => router.push(`/mission/${mission.id}` as any);
@@ -38,37 +46,22 @@ function MissionCard({
           {mission.product_description}
         </Text>
         <View className="flex-row justify-between items-center">
-          <Text className="text-orange-700 font-semibold">
-            {STATUS_LABELS[mission.status]}
-          </Text>
-          <Text className="text-gray-600">
-            {formatPrice(mission.agreed_price, mission.currency)}
-          </Text>
+          <Text className="text-orange-700 font-semibold">{STATUS_LABELS[mission.status]}</Text>
+          <Text className="text-gray-600">{formatPrice(mission.agreed_price, mission.currency)}</Text>
         </View>
       </Pressable>
 
       {hasActions && (
         <View className="flex-row items-center gap-3 mt-5">
           {showView && (
-            <Pressable
-              onPress={open}
-              className="rounded-xl px-5 py-3 border border-orange-400 bg-orange-50"
-            >
+            <Pressable onPress={open} className="rounded-xl px-5 py-3 border border-orange-400 bg-orange-50">
               <Text className="text-orange-800 font-semibold text-sm">Voir</Text>
             </Pressable>
           )}
 
           {actionLabel && onAction && (
-            <Pressable
-              onPress={onAction}
-              disabled={actionDisabled}
-              className={`flex-1 rounded-xl py-3 ${
-                actionDisabled ? "bg-orange-300" : "bg-orange-800"
-              }`}
-            >
-              <Text className="text-white text-center font-bold">
-                {actionDisabled ? "En cours..." : actionLabel}
-              </Text>
+            <Pressable onPress={onAction} className="flex-1 rounded-xl py-3 bg-orange-800">
+              <Text className="text-white text-center font-bold">{actionLabel}</Text>
             </Pressable>
           )}
         </View>
@@ -83,52 +76,72 @@ export default function DashboardScreen() {
   const [openMissions, setOpenMissions] = useState<Mission[]>([]);
   const [assignedMissions, setAssignedMissions] = useState<Mission[]>([]);
   const [verified, setVerified] = useState<boolean>(false);
-  const [accepting, setAccepting] = useState<string | null>(null);
+  const [blocking, setBlocking] = useState<BlockingMission | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Charge les données selon le rôle
   const load = async () => {
-    const p = await fetchMyProfile();
+    const p = await withTimeout(fetchMyProfile());
     setProfile(p);
+    if (!p) return;
 
-    if (p?.role === "client") {
-      setMissions(await fetchMyMissions());
-    } else if (p?.role === "agent") {
-      const [isVerified, open, assigned] = await Promise.all([
-        isMyAgentVerified(),
-        fetchOpenMissions(),
-        fetchAssignedMissions(),
+    if (p.role === "client") {
+      const list = await withTimeout(fetchMyMissions());
+      setMissions(list);
+      return;
+    }
+
+    if (p.role === "agent") {
+      // Chaque lecture est indépendante : une seule erreur n'efface pas le reste
+      const [verifiedRes, openRes, assignedRes, blockingRes] = await Promise.allSettled([
+        withTimeout(isMyAgentVerified()),
+        withTimeout(fetchOpenMissions()),
+        withTimeout(fetchAssignedMissions()),
+        withTimeout(fetchMyBlockingMission()),
       ]);
-      setVerified(isVerified);
-      setOpenMissions(open);
-      setAssignedMissions(assigned);
+
+      setVerified(verifiedRes.status === "fulfilled" ? verifiedRes.value : false);
+      setOpenMissions(openRes.status === "fulfilled" ? openRes.value : []);
+      setAssignedMissions(assignedRes.status === "fulfilled" ? assignedRes.value : []);
+      setBlocking(blockingRes.status === "fulfilled" ? blockingRes.value : null);
+
+      [verifiedRes, openRes, assignedRes, blockingRes].forEach((r) => {
+        if (r.status === "rejected") console.warn("Chargement agent :", r.reason?.message);
+      });
     }
   };
 
-  // Recharge à chaque affichage de l'onglet
+  // Recharge à chaque affichage de l'onglet, et se termine toujours
   useFocusEffect(
     useCallback(() => {
+      let active = true;
       setLoading(true);
       setError(null);
+
       load()
-        .catch((e) => setError(e.message))
-        .finally(() => setLoading(false));
+        .catch((e: any) => {
+          console.warn("Tableau de bord :", e?.message);
+          if (active) setError(e?.message ?? "Erreur inconnue");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+
+      return () => {
+        active = false;
+      };
     }, [])
   );
 
-  const handleAccept = async (missionId: string) => {
-    setAccepting(missionId);
-    try {
-      await acceptMission(missionId);
-      // Ouvre directement la mission acceptée
-      router.push(`/mission/${missionId}` as any);
-    } catch (e: any) {
-      Alert.alert("Erreur", e.message || "Impossible d'accepter cette demande");
-      await load();
-    } finally {
-      setAccepting(null);
+  // Toucher « Accepter » : bloqué si l'agent a une mission à finaliser
+  const handleAccept = (missionId: string) => {
+    if (blocking) {
+      return Alert.alert(
+        "Mission à finaliser",
+        "Tu dois d'abord finaliser ta mission en cours : transmettre ta commission à Eshu, puis attendre la confirmation d'un administrateur. Tu peux consulter les demandes, mais pas en accepter."
+      );
     }
+    router.push(`/mission/${missionId}` as any);
   };
 
   if (loading) {
@@ -142,7 +155,19 @@ export default function DashboardScreen() {
   if (error) {
     return (
       <View className="flex-1 justify-center items-center bg-orange-100 px-6">
-        <Text className="text-red-600 text-center">Erreur : {error}</Text>
+        <Text className="text-red-600 text-center mb-4">Erreur : {error}</Text>
+        <Pressable
+          onPress={() => {
+            setLoading(true);
+            setError(null);
+            load()
+              .catch((e: any) => setError(e?.message ?? "Erreur inconnue"))
+              .finally(() => setLoading(false));
+          }}
+          className="bg-orange-800 rounded-xl px-6 py-3"
+        >
+          <Text className="text-white font-bold">Réessayer</Text>
+        </Pressable>
       </View>
     );
   }
@@ -158,9 +183,34 @@ export default function DashboardScreen() {
   // Vue agent
   if (profile.role === "agent") {
     return (
-      <ScrollView className="flex-1 bg-orange-100" contentContainerStyle={{ padding: 20, paddingTop: 64, paddingBottom: 40 }}>
+      <ScrollView
+        className="flex-1 bg-orange-100"
+        contentContainerStyle={{ padding: 20, paddingTop: 64, paddingBottom: 40 }}
+      >
         <Text className="text-2xl font-bold text-orange-800">Salut {profile.full_name} !</Text>
         <Text className="text-gray-600 mb-6">Tes missions de liaison</Text>
+
+        {/* Bandeau : mission à finaliser */}
+        {blocking && (
+          <View className="bg-orange-800 rounded-3xl p-5 mb-6">
+            <Text className="text-orange-200 text-xs font-bold uppercase tracking-widest mb-1">
+              Action requise
+            </Text>
+            <Text className="text-white font-bold text-lg mb-1">Finalise ta mission en cours</Text>
+            <Text className="text-orange-100 mb-3" numberOfLines={2}>
+              {blocking.product_description}
+            </Text>
+            <Text className="text-orange-100 text-sm mb-4">
+              Transmets ta commission à Eshu et attends la confirmation d'un administrateur. Tu pourras ensuite accepter de nouvelles demandes.
+            </Text>
+            <Pressable
+              onPress={() => router.push(`/mission/${blocking.id}` as any)}
+              className="bg-white rounded-xl p-3"
+            >
+              <Text className="text-center font-bold text-orange-800">Ouvrir ma mission en cours</Text>
+            </Pressable>
+          </View>
+        )}
 
         {!verified ? (
           <View className="bg-white rounded-2xl p-5 border border-orange-200">
@@ -179,8 +229,7 @@ export default function DashboardScreen() {
                 <MissionCard
                   key={m.id}
                   mission={m}
-                  actionLabel="Accepter"
-                  actionDisabled={accepting === m.id}
+                  actionLabel={blocking ? "Accepter (bloqué)" : "Accepter"}
                   onAction={() => handleAccept(m.id)}
                   showView
                 />
@@ -205,10 +254,7 @@ export default function DashboardScreen() {
       <Text className="text-2xl font-bold text-orange-800">Salut {profile.full_name} !</Text>
       <Text className="text-gray-600 mb-6">Tes demandes d'achat</Text>
 
-      <Pressable
-        onPress={() => router.push("/new-request" as any)}
-        className="rounded-2xl bg-orange-800 p-4 mb-6"
-      >
+      <Pressable onPress={() => router.push("/new-request" as any)} className="rounded-2xl bg-orange-800 p-4 mb-6">
         <Text className="text-white text-center font-bold text-lg">+ Nouvelle demande</Text>
       </Pressable>
 

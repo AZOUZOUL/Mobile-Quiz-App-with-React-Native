@@ -16,11 +16,15 @@ import { router, useLocalSearchParams } from "expo-router";
 import { fetchMissionById, STATUS_LABELS } from "../../lib/missions";
 import type { MissionDetail, MissionStatus } from "../../lib/missions";
 import { formatPrice } from "../../lib/format";
-import MissionChat from "../../components/MissionChat";
 import { getPhotoUrl } from "../../lib/storage";
-import AgentMissionActions from "../../components/AgentMissionActions";
 import { useAuth } from "../../lib/AuthProvider";
-
+import { isMyAgentVerified } from "../../lib/agent";
+import MissionChat from "../../components/MissionChat";
+import AgentMissionActions from "../../components/AgentMissionActions";
+import PriceNegotiation from "../../components/PriceNegotiation";
+import PaymentStep from "../../components/PaymentStep";
+import CommissionStep from "../../components/CommissionStep";
+import AgentGate from "../../components/AgentGate";
 
 // Étapes du parcours normal, dans l'ordre
 const STEPS: MissionStatus[] = [
@@ -36,9 +40,12 @@ const STEPS: MissionStatus[] = [
 
 export default function MissionDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { session } = useAuth();
+  const myId = session?.user.id ?? null;
   const [mission, setMission] = useState<MissionDetail | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [verified, setVerified] = useState<boolean>(false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const load = () =>
@@ -51,8 +58,12 @@ export default function MissionDetailScreen() {
     if (!id) return;
     load();
   }, [id]);
-    
-  const { session } = useAuth();
+
+  useEffect(() => {
+    isMyAgentVerified()
+      .then(setVerified)
+      .catch(() => setVerified(false));
+  }, []);
 
   const Back = (
     <Pressable onPress={() => router.back()} className="mb-6">
@@ -61,8 +72,7 @@ export default function MissionDetailScreen() {
   );
 
   if (loading) {
-      return (
-     // Page de chargement du detail après click du bouton
+    return (
       <View className="flex-1 justify-center items-center bg-amber-900">
         <ActivityIndicator size="large" color="#fed7aa" />
       </View>
@@ -71,7 +81,7 @@ export default function MissionDetailScreen() {
 
   if (error || !mission) {
     return (
-      <ScrollView className="flex-1 bg-orange-200" contentContainerStyle={{ padding: 24, paddingTop: 64 }}>
+      <ScrollView className="flex-1 bg-stone-800" contentContainerStyle={{ padding: 24, paddingTop: 64 }}>
         {Back}
         <Text className="text-white text-center">
           {error ? `Erreur : ${error}` : "Mission introuvable."}
@@ -82,19 +92,23 @@ export default function MissionDetailScreen() {
 
   const currentIndex = STEPS.indexOf(mission.status);
   const isStopped = mission.status === "cancelled" || mission.status === "disputed";
-  
-  // Le chat n'est accessible qu'au client et à l'agent de la mission
-  const isParticipant =
-  mission.client_id === session?.user.id || mission.agent_id === session?.user.id;
+  const isClient = mission.client_id === myId;
+
+  // Fil de discussion : l'agent avec qui on parle
+  // - client : l'agent assigné, ou celui qui a fait une proposition
+  // - agent vérifié : lui-même, tant que la demande est libre ou qu'il en est l'agent
+  const isAgentInvolved =
+    verified &&
+    (mission.agent_id === myId || (mission.agent_id === null && mission.status === "requested"));
+  const threadAgentId: string | null = isClient
+    ? mission.agent_id ?? mission.pending_agent_id
+    : isAgentInvolved && myId
+      ? myId
+      : null;
 
   return (
-    // Le clavier pousse le contenu vers le haut au lieu de le cacher
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={{ flex: 1 }}
-    >
+    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
       <ScrollView
-        // Page background des details de demande
         ref={scrollRef}
         className="flex-1 bg-stone-800"
         contentContainerStyle={{ padding: 24, paddingTop: 64, paddingBottom: 48 }}
@@ -106,10 +120,8 @@ export default function MissionDetailScreen() {
         <Text className="text-orange-200 mb-6">
           {formatPrice(mission.agreed_price, mission.currency)}
         </Text>
-        
-        {/* Photo du produit */}
+
         <ProductPhoto path={mission.product_photo_url} />
-        {/* Preuves envoyées par l'agent */}
         <ProductPhoto path={mission.receipt_photo_url} />
         <ProductPhoto path={mission.delivery_photo_url} />
 
@@ -123,8 +135,19 @@ export default function MissionDetailScreen() {
             Agent : {mission.agent_id ? "assigné" : "en recherche"}
           </Text>
         </View>
-        
-        {/* Actions réservées à l'agent de cette mission */}
+
+        {/* Prix : budget, proposition, accord et récapitulatif */}
+        <AgentGate mission={mission}>
+          <PriceNegotiation mission={mission} onChange={load} />
+        </AgentGate>
+
+        {/* Paiement : numéro de l'agent, capture du client, confirmation de l'agent */}
+        <PaymentStep mission={mission} onChange={load} />
+
+        {/* Commission à Eshu : déclaration par l'agent après la mission */}
+        <CommissionStep mission={mission} onChange={load} />
+
+        {/* Actions réservées à l'agent assigné */}
         <AgentMissionActions mission={mission} onChange={load} />
 
         {/* Étapes */}
@@ -148,9 +171,7 @@ export default function MissionDetailScreen() {
                       <View className={`w-0.5 flex-1 min-h-[24px] ${done ? "bg-white" : "bg-orange-300"}`} />
                     )}
                   </View>
-                  <Text
-                    className={`flex-1 pb-6 ${done ? "text-white font-semibold" : "text-orange-200"}`}
-                  >
+                  <Text className={`flex-1 pb-6 ${done ? "text-white font-semibold" : "text-orange-200"}`}>
                     {STATUS_LABELS[step]}
                   </Text>
                 </View>
@@ -165,22 +186,22 @@ export default function MissionDetailScreen() {
           <Info label="Commerçant" value={mission.merchant_name} />
           <Info label="Lieu d'échange" value={mission.meeting_place} />
           <Info label="Lien du produit" value={mission.product_link} />
-          <Info
-            label="Demande créée le"
-            value={new Date(mission.created_at).toLocaleDateString("fr-FR")}
-          />
+          <Info label="Demande créée le" value={new Date(mission.created_at).toLocaleDateString("fr-FR")} />
         </View>
 
-        {/* Chat : quand on touche la saisie, l'écran remonte jusqu'au chat */}
-        {isParticipant ? (
+        {/* Chat : fil privé avec l'agent concerné */}
+        {threadAgentId ? (
           <MissionChat
             missionId={mission.id}
+            threadAgentId={threadAgentId}
             onFocusInput={() => scrollRef.current?.scrollToEnd({ animated: true })}
           />
         ) : (
           <View className="bg-orange-700/40 border border-orange-300 rounded-3xl p-6">
             <Text className="text-orange-200 text-center">
-              Le chat s'ouvrira quand un agent aura accepté cette demande.
+              {isClient
+                ? "La discussion s'ouvrira dès qu'un agent t'écrit ou propose un prix."
+                : "Tu pourras écrire au client une fois ton compte agent vérifié."}
             </Text>
           </View>
         )}
@@ -200,7 +221,7 @@ function Info({ label, value }: { label: string; value: string | null }) {
   );
 }
 
-// Affiche la photo du produit à partir de son chemin privé
+// Affiche une photo à partir de son chemin privé, en vignette cliquable
 function ProductPhoto({ path }: { path: string | null }) {
   const [url, setUrl] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState<boolean>(false);
@@ -217,7 +238,6 @@ function ProductPhoto({ path }: { path: string | null }) {
 
   return (
     <>
-      {/* Vignette : un toucher ouvre la photo en grand */}
       <Pressable
         onPress={() => setFullscreen(true)}
         className="mb-6 rounded-3xl overflow-hidden border border-orange-300"
@@ -233,13 +253,7 @@ function ProductPhoto({ path }: { path: string | null }) {
         </Text>
       </Pressable>
 
-      {/* Affichage en plein écran */}
-      <Modal
-        visible={fullscreen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFullscreen(false)}
-      >
+      <Modal visible={fullscreen} transparent animationType="fade" onRequestClose={() => setFullscreen(false)}>
         <View className="flex-1 bg-black/95">
           <Pressable
             onPress={() => setFullscreen(false)}
@@ -255,11 +269,7 @@ function ProductPhoto({ path }: { path: string | null }) {
             minimumZoomScale={1}
             centerContent
           >
-            <Image
-              source={{ uri: url }}
-              style={{ width, height: height * 0.8 }}
-              resizeMode="contain"
-            />
+            <Image source={{ uri: url }} style={{ width, height: height * 0.8 }} resizeMode="contain" />
           </ScrollView>
         </View>
       </Modal>

@@ -50,13 +50,15 @@ export async function fetchMyMissions(): Promise<Mission[]> {
 export type NewMissionInput = {
   product_description: string;
   product_link?: string;
+  product_photo_url?: string;
   merchant_name?: string;
   meeting_place?: string;
-  agreed_price?: number;
-  product_photo_url?: string;
+  agreed_price: number;
+  client_service_budget: number;
+  delivery_requested: boolean;
 };
 
-// Crée une demande : le statut "requested" et l'absence d'agent sont imposés par la base
+// Crée une demande : le client est celui connecté, le statut de départ est "requested"
 export async function createMission(input: NewMissionInput) {
   const {
     data: { user },
@@ -65,12 +67,13 @@ export async function createMission(input: NewMissionInput) {
 
   const { error } = await supabase
     .from("missions")
-    .insert({ client_id: user.id, ...input });
+    .insert({ ...input, client_id: user.id, status: "requested" });
 
   if (error) throw error;
 }
 
 export type MissionDetail = Mission & {
+  client_id: string;
   agent_id: string | null;
   merchant_name: string | null;
   meeting_place: string | null;
@@ -78,7 +81,18 @@ export type MissionDetail = Mission & {
   product_photo_url: string | null;
   receipt_photo_url: string | null;
   delivery_photo_url: string | null;
-  client_id: string;
+  client_service_budget: number | null;
+  delivery_requested: boolean;
+  pending_agent_id: string | null;
+  pending_service: number | null;
+  pending_shipping: number | null;
+  pending_at: string | null;
+  service_price: number | null;
+  shipping_price: number | null;
+  platform_commission: number | null;
+  agent_net: number | null;
+  total_due: number | null;
+  price_locked_at: string | null;
 };
 
 // Lit une mission précise (la règle RLS refuse si elle n'appartient pas à l'utilisateur)

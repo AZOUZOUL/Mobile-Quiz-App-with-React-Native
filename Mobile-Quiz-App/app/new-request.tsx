@@ -20,6 +20,12 @@ function Field({ label, ...inputProps }: { label: string } & ComponentProps<type
   );
 }
 
+// Convertit "15 000" ou "2,5" en nombre, ou renvoie undefined si vide
+function parseAmount(s: string): number | undefined {
+  if (!s.trim()) return undefined;
+  return Number(s.replace(/\s/g, "").replace(",", "."));
+}
+
 export default function NewRequestScreen() {
   const router = useRouter();
   const [description, setDescription] = useState<string>("");
@@ -27,6 +33,8 @@ export default function NewRequestScreen() {
   const [merchant, setMerchant] = useState<string>("");
   const [place, setPlace] = useState<string>("");
   const [price, setPrice] = useState<string>("");
+  const [budget, setBudget] = useState<string>("");
+  const [delivery, setDelivery] = useState<boolean>(false);
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
@@ -44,11 +52,19 @@ export default function NewRequestScreen() {
       return Alert.alert("Erreur", "Décris le produit recherché");
     }
 
-    const priceNumber = price.trim()
-      ? Number(price.replace(/\s/g, "").replace(",", "."))
-      : undefined;
-    if (priceNumber !== undefined && isNaN(priceNumber)) {
-      return Alert.alert("Erreur", "Le prix doit être un nombre");
+    // Prix du produit : obligatoire
+    const priceNumber = parseAmount(price);
+    if (priceNumber === undefined) {
+      return Alert.alert("Erreur", "Indique le prix convenu avec ton commerçant");
+    }
+    if (isNaN(priceNumber) || priceNumber <= 0) {
+      return Alert.alert("Erreur", "Le prix doit être un nombre supérieur à 0");
+    }
+
+    // Budget de prestation : obligatoire
+    const budgetNumber = parseAmount(budget);
+    if (budgetNumber === undefined || isNaN(budgetNumber) || budgetNumber <= 0) {
+      return Alert.alert("Erreur", "Indique le prix de prestation que tu es prêt à payer");
     }
 
     setLoading(true);
@@ -56,13 +72,15 @@ export default function NewRequestScreen() {
       // 1. Envoi de la photo (si elle existe), on récupère son chemin
       const photoPath = photo ? await uploadPhoto(photo) : undefined;
 
-      // 2. Création de la demande avec ce chemin
+      // 2. Création de la demande
       await createMission({
         product_description: description.trim(),
         product_link: link.trim() || undefined,
         merchant_name: merchant.trim() || undefined,
         meeting_place: place.trim() || undefined,
         agreed_price: priceNumber,
+        client_service_budget: budgetNumber,
+        delivery_requested: delivery,
         product_photo_url: photoPath,
       });
 
@@ -142,12 +160,31 @@ export default function NewRequestScreen() {
           />
 
           <Field
-            label="Prix convenu (facultatif)"
+            label="Prix convenu avec ton commerçant *"
             placeholder="Ex : 15000"
             value={price}
             onChangeText={setPrice}
             keyboardType="numeric"
           />
+
+          <Field
+            label="Prix de prestation que tu es prêt à payer *"
+            placeholder="Ex : 2000"
+            value={budget}
+            onChangeText={setBudget}
+            keyboardType="numeric"
+          />
+
+          <Pressable
+            onPress={() => setDelivery((d) => !d)}
+            className={`rounded-xl p-4 mb-5 border-2 ${
+              delivery ? "bg-white border-white" : "bg-orange-700 border-orange-300"
+            }`}
+          >
+            <Text className={`text-center font-bold ${delivery ? "text-orange-700" : "text-white"}`}>
+              {delivery ? "✓ Je veux être livré (expédition)" : "Je veux être livré (expédition)"}
+            </Text>
+          </Pressable>
 
           <Pressable
             className={`rounded-xl p-4 mt-2 ${loading ? "bg-orange-300" : "bg-orange-800"}`}

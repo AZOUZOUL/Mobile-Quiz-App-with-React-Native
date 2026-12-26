@@ -22,7 +22,7 @@ export async function isMyAgentVerified(): Promise<boolean> {
   return data?.verified === true;
 }
 
-// Demandes libres, que n'importe quel agent vérifié peut prendre
+// Demandes libres, que n'importe quel agent vérifié peut consulter et proposer
 export async function fetchOpenMissions(): Promise<Mission[]> {
   const { data, error } = await supabase
     .from("missions")
@@ -52,36 +52,11 @@ export async function fetchAssignedMissions(): Promise<Mission[]> {
   return (data ?? []) as Mission[];
 }
 
-// Accepte une demande : la base refuse si elle a déjà été prise
-export async function acceptMission(missionId: string): Promise<void> {
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) throw new Error("Vous devez être connecté");
-
-  const { data, error } = await supabase
-    .from("missions")
-    .update({
-      agent_id: user.id,
-      status: "accepted",
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", missionId)
-    .is("agent_id", null)
-    .eq("status", "requested")
-    .select("id")
-    .maybeSingle();
-
-  if (error) throw error;
-  if (!data) throw new Error("Cette demande a déjà été prise par un autre agent");
-}
-
 // Étape suivante pour l'agent. Le paiement est confirmé plus tard par le client.
 export const NEXT_STATUS: Partial<Record<MissionStatus, MissionStatus>> = {
   accepted: "merchant_contacted",
   merchant_contacted: "goods_collected",
   goods_collected: "payment_pending",
-  payment_pending: "paid",
   paid: "shipped",
   shipped: "completed",
 };
@@ -113,4 +88,30 @@ export async function attachMissionPhoto(
 export async function releaseMission(missionId: string): Promise<void> {
   const { error } = await supabase.rpc("release_mission", { p_mission_id: missionId });
   if (error) throw error;
+}
+
+// L'agent confirme avoir reçu le paiement : passage à "Payée"
+export async function confirmPaymentReceived(missionId: string): Promise<void> {
+  const { error } = await supabase.rpc("advance_mission", {
+    p_mission_id: missionId,
+    p_next: "paid",
+  });
+  if (error) throw error;
+}
+
+export type BlockingMission = { id: string; product_description: string };
+
+// Mission en cours qui empêche l'agent connecté de prendre une nouvelle demande (null si aucune)
+export async function fetchMyBlockingMission(): Promise<BlockingMission | null> {
+  const { data: id, error } = await supabase.rpc("my_blocking_mission");
+  if (error) throw error;
+  if (!id) return null;
+
+  const { data, error: missionError } = await supabase
+    .from("missions")
+    .select("id, product_description")
+    .eq("id", id as string)
+    .maybeSingle();
+  if (missionError) throw missionError;
+  return data as BlockingMission | null;
 }

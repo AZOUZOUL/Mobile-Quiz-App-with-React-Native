@@ -1,8 +1,17 @@
-import { Text, View, TextInput, Pressable, Alert, ScrollView } from "react-native";
+import { Text, View, TextInput, Pressable, Alert, ScrollView, Image } from "react-native";
 import { Link, useRouter } from "expo-router";
 import { useState } from "react";
 import type { ComponentProps } from "react";
 import { supabase } from "../lib/supabase";
+import PaymentPhoneInput from "../components/PaymentPhoneInput";
+import type { PaymentValue } from "../components/PaymentPhoneInput";
+import {
+  DEFAULT_DIAL,
+  validatePaymentPhone,
+  createAgentPaymentDetails,
+} from "../lib/payment";
+
+const logo = require("../assets/icon.png");
 
 type Role = "client" | "agent";
 
@@ -68,12 +77,25 @@ export default function RegisterScreen() {
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
   const [role, setRole] = useState<Role>("client");
+  const [payment, setPayment] = useState<PaymentValue>({
+    dial: DEFAULT_DIAL,
+    number: "",
+    operator: null,
+  });
   const [loading, setLoading] = useState<boolean>(false);
   const router = useRouter();
 
   const handleRegister = async () => {
     if (!fullName.trim() || !email.trim() || !password.trim()) {
       return Alert.alert("Erreur", "Veuillez remplir tous les champs");
+    }
+
+    // Le numéro de paiement est obligatoire pour un agent
+    if (role === "agent") {
+      const paymentError = validatePaymentPhone(payment.dial, payment.number, payment.operator);
+      if (paymentError) {
+        return Alert.alert("Erreur", paymentError);
+      }
     }
 
     setLoading(true);
@@ -84,26 +106,26 @@ export default function RegisterScreen() {
         email: email.trim(),
         password,
       });
+      if (error) throw error;
 
-      if (error) {
-        Alert.alert("Erreur", error.message);
-        setLoading(false);
-        return;
-      }
-
-      // 2. Création de la ligne profil avec le rôle choisi
       const userId = data.user?.id;
       if (userId) {
+        // 2. Ligne profil avec le rôle choisi
         const { error: profileError } = await supabase.from("profiles").insert({
           id: userId,
           full_name: fullName.trim(),
           role,
         });
+        if (profileError) throw profileError;
 
-        if (profileError) {
-          Alert.alert("Erreur", profileError.message);
-          setLoading(false);
-          return;
+        // 3. Pour un agent : numéro et opérateur de paiement
+        if (role === "agent") {
+          await createAgentPaymentDetails(
+            userId,
+            payment.dial,
+            payment.number,
+            payment.operator as string
+          );
         }
       }
 
@@ -120,6 +142,13 @@ export default function RegisterScreen() {
       className="flex-1 bg-orange-600"
       contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 24 }}
     >
+      {/* Logo */}
+      <View className="items-center mb-4">
+        <View className="w-20 h-20 rounded-3xl bg-cream items-center justify-center border-2 border-orange-300 overflow-hidden">
+          <Image source={logo} style={{ width: 64, height: 64 }} resizeMode="contain" />
+        </View>
+      </View>
+
       <Text className="text-3xl font-bold text-white text-center mb-2">Inscription</Text>
       <Text className="text-orange-200 text-center mb-6">
         Crée ton compte pour commencer
@@ -167,6 +196,16 @@ export default function RegisterScreen() {
             marginLeft={12}
           />
         </View>
+
+        {/* Numéro de paiement : seulement pour un agent */}
+        {role === "agent" && (
+          <View className="mb-6">
+            <PaymentPhoneInput value={payment} onChange={setPayment} />
+            <Text className="text-orange-200 text-xs mt-3">
+              Ce numéro sera communiqué au client pour qu'il te paie après accord sur le prix.
+            </Text>
+          </View>
+        )}
 
         <Pressable
           className={`rounded-xl p-4 ${loading ? "bg-orange-300" : "bg-orange-800"}`}

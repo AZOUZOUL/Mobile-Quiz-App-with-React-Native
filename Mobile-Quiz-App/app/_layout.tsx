@@ -61,6 +61,7 @@ function RootLayoutNav() {
           <Stack.Screen name="index" />
           <Stack.Screen name="register" />
           <Stack.Screen name="new-request" />
+          <Stack.Screen name="admin" />
           {/* Modale */}
           <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
         </Stack>
